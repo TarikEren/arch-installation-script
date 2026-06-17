@@ -374,7 +374,6 @@ echo ""
 echo "Next steps:"
 echo "  1. Remove the USB/ISO."
 echo "  2. Reboot, unlock your disk and log in."
-echo "  3. Run ${BOLD}arch-post-install.sh${RESET} for post-install steps (Hyprland, Yay, Snapper…)."
 echo ""
 confirm "Unmount and reboot now?" && {
     umount -R /mnt
