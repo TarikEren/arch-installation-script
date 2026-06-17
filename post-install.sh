@@ -1,47 +1,80 @@
-# Fail quick and loud
+#!/bin/bash
 set -euo pipefail
-install_complete=0
-cleanup() {
-    if [[ $install_complete -eq 1 ]]; then
-        return
-    fi
-    printf "[WARN] Script interrupted or failed\n"
+
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+CYAN='\033[0;36m'
+BOLD='\033[1m'
+RESET='\033[0m'
+
+info() { echo -e "${CYAN}[INFO]${RESET}  $*"; }
+success() { echo -e "${GREEN}[OK]${RESET}    $*"; }
+warn() { echo -e "${YELLOW}[WARN]${RESET}  $*"; }
+error() {
+    echo -e "${RED}[ERROR]${RESET} $*"
+    exit 1
+}
+section() { echo -e "\n${BOLD}${GREEN}══ $* ══${RESET}\n"; }
+
+confirm() {
+    read -rp "$(echo -e "${YELLOW}$* [y/N]: ${RESET}")" ans
+    [[ "${ans,,}" == "y" ]]
 }
 
-trap cleanup EXIT
+skip_confirm() {
+    read -rp "$(echo -e "${YELLOW}$* [Y/n]: ${RESET}")" ans
+    [[ "${ans,,}" != "n" ]]
+}
 
-setup_yay() {
-    cd ~
-    if [[ -d "./yay" ]]; then
-        return 0
+# Must not run as root
+[[ "$EUID" -ne 0 ]] || error "Run this script as your regular user (not root)."
+
+section "Arch Linux Post-Install"
+
+section "7.1 · Install Yay (AUR Helper)"
+if command -v yay &>/dev/null; then
+    success "Yay is already installed, skipping."
+else
+    if skip_confirm "Install Yay?"; then
+        sudo pacman -S --needed --noconfirm git base-devel
+        TMPDIR=$(mktemp -d)
+        git clone https://aur.archlinux.org/yay.git "$TMPDIR/yay"
+        (cd "$TMPDIR/yay" && makepkg -si --noconfirm)
+        rm -rf "$TMPDIR"
+        success "Yay installed."
+    fi
+fi
+
+section "7.2 · TRIM Support"
+if skip_confirm "Check and enable TRIM?"; then
+    DISC_GRAN=$(lsblk --discard -o DISC-GRAN | grep -v DISC-GRAN | grep -v '0B' | head -1 || true)
+    if [[ -n "$DISC_GRAN" ]]; then
+        sudo systemctl enable --now fstrim.timer
+        success "TRIM enabled via fstrim.timer."
     else
-        git clone https://aur.archlinux.org/yay.git
-        cd yay && makepkg -si --noconfirm
-        cd ~
+        warn "No TRIM-capable disks detected. Skipping."
     fi
-}
+fi
 
-enable_trim() {
-    if systemctl list-unit-files | grep "fstrim.timer"; then
-        printf "[INFO] Enabling fstrim.timer\n"
-        systemctl enable --now fstrim.timer
-    else
-        printf "[INFO] No support for fstrim detected\n"
-    fi
-}
-
-add_pacman_limine_hook() {
-    sudo mkdir -p /etc/pacman.d/hooks
-    path=""
-    [[ -d "/boot/EFI/BOOT" ]] && path="/boot/EFI/BOOT" || path="/boot/EFI/limine"
-    if [[ -f "/etc/pacman.d/hooks/99-limine.hook" ]]; then
-        printf "[WARN] Pacman limine hook already exists\n"
-        read -p "[PROMPT] Overwrite hook? (y/n): " hook_opt
-        if [[ "$hook_opt" != [yY] ]]; then
-            return 0
+section "7.3 · Limine Pacman Hook"
+HOOK_PATH="/etc/pacman.d/hooks/99-limine.hook"
+if [[ -f "$HOOK_PATH" ]]; then
+    success "Limine hook already exists at $HOOK_PATH, skipping."
+else
+    warn "Limine hook not found (expected if you ran the installer script — it creates it automatically)."
+    if confirm "Create it now?"; then
+        echo "Limine EFI placement:"
+        echo "  1) Standard  — /boot/EFI/limine/"
+        echo "  2) Fallback  — /boot/EFI/BOOT/"
+        read -rp "$(echo -e "${CYAN}Choice [1/2]: ${RESET}")" LHOOK
+        if [[ "$LHOOK" == "2" ]]; then
+            LIMINE_HOOK_DEST="/boot/EFI/BOOT/"
+        else
+            LIMINE_HOOK_DEST="/boot/EFI/limine/"
         fi
-    fi
-    sudo tee /etc/pacman.d/hooks/99-limine.hook <<EOF
+        sudo mkdir -p /etc/pacman.d/hooks
+        sudo tee "$HOOK_PATH" >/dev/null <<EOF
 [Trigger]
 Operation = Install
 Operation = Upgrade
@@ -51,133 +84,163 @@ Target = limine
 [Action]
 Description = Deploying Limine after upgrade...
 When = PostTransaction
-Exec = /usr/bin/cp /usr/share/limine/BOOTX64.EFI $path
+Exec = /usr/bin/cp /usr/share/limine/BOOTX64.EFI ${LIMINE_HOOK_DEST}
 EOF
-}
-
-add_swap() {
-    local mem_total_kb=$(grep MemTotal /proc/meminfo | awk '{print $2}')
-    local disk_total_kb=$(($(lsblk -bno SIZE | head -n1) / 1024))
-
-    if [[ "$mem_total_kb" -ge "$disk_total_kb" ]]; then
-        mem_total_kb=$(($mem_total_kb / 2))
+        success "Limine hook created."
     fi
+fi
 
-    local swap_size_gb=$((mem_total_kb / 1024 / 1024))
-
-    [[ "$swap_size_gb" -le 0 ]] && swap_size_gb=1
-
-    if sudo btrfs subvolume list / | grep -i "swap"; then
-        printf "[WARN] Swap subvolume exists\n"
-        return 0
-    fi
+section "7.4 · Swap and Hibernation"
+if [[ -f /swap/swapfile ]]; then
+    success "Swapfile already exists at /swap/swapfile, skipping."
+elif confirm "Create a swapfile for hibernation?"; then
+    read -rp "$(echo -e "${CYAN}Swapfile size (e.g. 16g, 32g): ${RESET}")" SWAP_SIZE
     sudo btrfs subvolume create /swap
-    if cat /proc/swaps | grep -i "swapfile"; then
-        printf "[WARN] Swapfile exists\n"
-    else
-        sudo btrfs filesystem mkswapfile --size "$swap_size_gb"g --uuid clear /swap/swapfile
-        sudo swapon -p 0 /swap/swapfile
-    fi
-    if ! cat /etc/fstab | grep -i "swapfile"; then
-        echo "/swap/swapfile none swap defaults,pri=0 0 0" | sudo tee -a /etc/fstab >/dev/null
-        sudo mkinitcpio -P
-    fi
-}
+    sudo btrfs filesystem mkswapfile --size "$SWAP_SIZE" --uuid clear /swap/swapfile
+    sudo swapon -p 0 /swap/swapfile
+    echo "/swap/swapfile none swap defaults,pri=0 0 0" | sudo tee -a /etc/fstab
+    sudo mkinitcpio -P
 
-configure_snapper() {
-    local root_snapper_conf="/etc/snapper/configs/root"
-    local home_snapper_conf="/etc/snapper/configs/home"
-    local limine_conf=""
-    if [[ -f '/boot/EFI/BOOT/limine.conf' ]]; then
-        limine_conf="/boot/EFI/BOOT/limine.conf"
-    elif [[ -f '/boot/EFI/limine/limine.conf' ]]; then
-        limine_conf="/boot/EFI/limine/limine.conf"
-    else
-        printf "[WARN] No limine.conf found"
-        return 1
-    fi
-    if [[ -f "$root_snapper_conf" ]]; then
-        printf "[WARN] Pre-existing snapper config file found at '%s'. Aborting configuration creation\n" "$root_snapper_conf"
-        return 0
-    fi
-    if [[ -f "$home_snapper_conf" ]]; then
-        printf "[WARN] Pre-existing snapper config file found at '%s'. Aborting configuration creation\n" "$home_snapper_conf"
-        return 0
-    fi
-
-    sudo pacman -S --needed --noconfirm snapper snap-pac jdk-openjdk
-    yay -S --needed --noconfirm --answerdiff None --answerclean None limine-snapper-sync limine-mkinitcpio-hook
-
-    sudo snapper -c root create-config /
-    sudo snapper -c home create-config /home
-    sudo cp /etc/limine-entry-tool.conf /etc/default/limine
-
-    local btrfs_dev=$(findmnt -n -o SOURCE /)
-    btrfs_dev="${btrfs_dev%%\[*}"
-    if ! grep -q "/.snapshots" /etc/fstab; then
-        echo "$btrfs_dev /.snapshots btrfs subvol=@snapshots,compress=zstd,noatime 0 0" | sudo tee -a /etc/fstab >/dev/null
-    fi
-
-    sudo mount "$btrfs_dev" /mnt -o subvolid=5
-    if [[ ! -d "/mnt/@snapshots" ]]; then
-        sudo btrfs subvolume create /mnt/@snapshots
-    fi
-    sudo umount /mnt
-
-    sudo mount /.snapshots
-    sudo chmod 750 /.snapshots
-
-    sudo sed -i 's/^TIMELINE_CREATE="yes"/TIMELINE_CREATE="no"/' /etc/snapper/configs/{root,home}
-    sudo sed -i 's/^NUMBER_LIMIT="50"/NUMBER_LIMIT="5"/' /etc/snapper/configs/{root,home}
-    sudo sed -i 's/^NUMBER_LIMIT_IMPORTANT="10"/NUMBER_LIMIT_IMPORTANT="5"/' /etc/snapper/configs/{root,home}
-    echo "ROOT_SNAPSHOTS_PATH=/@snapshots" | sudo tee -a /etc/default/limine >/dev/null
-
-    if [[ -d "/boot/EFI/BOOT" ]]; then
-        sudo rm -f "/boot/EFI/BOOT/limine.conf"
-        sudo limine-install --skip-uefi --fallback
-    else
-        sudo rm -f "/boot/EFI/limine/limine.conf"
-        sudo limine-install
-    fi
-
-    if [[ -f "/boot/limine.conf" ]]; then
-        if ! grep -q "//Snapshots" "$limine_conf"; then
-            printf "[INFO] Injecting Snapshots marker into %s\n" "$limine_conf"
-            # Inserts //Snapshots after the cmdline in the //linux entry
-            sudo sed -i '/\/\/linux/I,/cmdline/ s/cmdline.*/&\n  \/\/Snapshots/' "$limine_conf"
+    # Compute physical offset for BTRFS swapfile resume.
+    RESUME_OFFSET=$(sudo btrfs inspect-internal map-swapfile -r /swap/swapfile 2>/dev/null | head -1)
+    if [[ -n "$RESUME_OFFSET" ]]; then
+        # Find limine.conf and patch every cmdline entry
+        LIMINE_CONF=""
+        for f in /boot/EFI/limine/limine.conf /boot/EFI/BOOT/limine.conf /boot/limine.conf; do
+            [[ -f "$f" ]] && {
+                LIMINE_CONF="$f"
+                break
+            }
+        done
+        if [[ -n "$LIMINE_CONF" ]]; then
+            sudo sed -i "s|\(cmdline:.*rootfstype=btrfs\)|\1 resume=/dev/mapper/root resume_offset=${RESUME_OFFSET}|" "$LIMINE_CONF"
+            success "Hibernation: resume=/dev/mapper/root resume_offset=${RESUME_OFFSET} written to $LIMINE_CONF"
+        else
+            warn "limine.conf not found. Add manually to cmdline:"
+            warn "  resume=/dev/mapper/root resume_offset=${RESUME_OFFSET}"
         fi
+    else
+        warn "Could not compute swap offset automatically."
+        warn "Run: sudo btrfs inspect-internal map-swapfile -r /swap/swapfile"
+        warn "Then add resume=/dev/mapper/root resume_offset=<value> to your limine.conf cmdline."
     fi
 
-    sudo limine-snapper-sync
-    sudo systemctl enable --now limine-snapper-sync.service
-}
+    success "Swapfile created ($SWAP_SIZE)."
+fi
 
-add_automatic_firmware_updates() {
+section "7.5 · Snapper (BTRFS Snapshots)"
+if skip_confirm "Install and configure Snapper?"; then
+    sudo pacman -Syu --noconfirm snapper
+    yay -S --noconfirm limine-snapper-sync limine-mkinitcpio-hook
+
+    # Create configs (ignore error if already exists)
+    sudo snapper -c root create-config / 2>/dev/null || warn "root config already exists."
+    sudo snapper -c home create-config /home 2>/dev/null || warn "home config already exists."
+
+    # Tune limits — patterns replace the whole line regardless of current value,
+    # so they survive Snapper config template changes across versions.
+    for cfg in root home; do
+        sudo sed -i 's/^TIMELINE_CREATE=.*/TIMELINE_CREATE="no"/' /etc/snapper/configs/"$cfg"
+        sudo sed -i 's/^NUMBER_LIMIT=.*/NUMBER_LIMIT="5"/' /etc/snapper/configs/"$cfg"
+        sudo sed -i 's/^NUMBER_LIMIT_IMPORTANT=.*/NUMBER_LIMIT_IMPORTANT="5"/' /etc/snapper/configs/"$cfg"
+    done
+
+    # Limine entry tool config
+    sudo cp /etc/limine-entry-tool.conf /etc/default/limine 2>/dev/null ||
+        warn "/etc/limine-entry-tool.conf not found — skipping copy."
+
+    # Set ROOT_SNAPSHOTS_PATH automatically rather than leaving it as a manual TODO.
+    if [[ -f /etc/default/limine ]]; then
+        sudo sed -i 's|^ROOT_SNAPSHOTS_PATH=.*|ROOT_SNAPSHOTS_PATH="/@snapshots"|' /etc/default/limine
+        # If the key doesn't exist yet, append it.
+        grep -q '^ROOT_SNAPSHOTS_PATH=' /etc/default/limine ||
+            echo 'ROOT_SNAPSHOTS_PATH="/@snapshots"' | sudo tee -a /etc/default/limine >/dev/null
+        success "ROOT_SNAPSHOTS_PATH set to /@snapshots in /etc/default/limine"
+    else
+        warn "/etc/default/limine not found — skipping ROOT_SNAPSHOTS_PATH."
+    fi
+
+    # Add //Snapshots to limine.conf if not already present
+    LIMINE_CONF=""
+    for f in /boot/EFI/limine/limine.conf /boot/EFI/BOOT/limine.conf /boot/limine.conf; do
+        [[ -f "$f" ]] && {
+            LIMINE_CONF="$f"
+            break
+        }
+    done
+
+    if [[ -n "$LIMINE_CONF" ]]; then
+        if ! grep -q '//Snapshots' "$LIMINE_CONF"; then
+            # Append //Snapshots after the last cmdline line
+            sudo sed -i '/^\s*cmdline:.*rootfstype=btrfs/a \\n  \/\/Snapshots' "$LIMINE_CONF"
+            success "//Snapshots entry added to $LIMINE_CONF"
+        else
+            success "//Snapshots already present in $LIMINE_CONF"
+        fi
+    else
+        warn "limine.conf not found — add '//Snapshots' manually after your last cmdline entry."
+    fi
+
+    sudo limine-snapper-sync &&
+        sudo systemctl enable --now limine-snapper-sync.service &&
+        success "limine-snapper-sync enabled." ||
+        warn "limine-snapper-sync encountered an error — check config and retry."
+
+    echo ""
+    info "Useful Snapper commands:"
+    echo "  limine-snapper-list    — list snapshots"
+    echo "  limine-snapper-sync    — sync snapshots to Limine"
+    echo "  limine-snapper-info    — snapshot details"
+    echo "  limine-snapper-restore — restore from a snapshot"
+    echo "  limine-snapper-remove  — remove a snapshot"
+fi
+
+section "7.6 · Automatic Firmware Upgrades"
+if skip_confirm "Install fwupd and check for firmware updates?"; then
     sudo pacman -Syu --noconfirm fwupd
-    fwupdmgr get-devices || true
-    fwupdmgr refresh || true
-    fwupdmgr get-updates || true
-    fwupdmgr update || true
+    fwupdmgr get-devices
+    fwupdmgr refresh || warn "Refresh failed (may be normal on first run)."
+    fwupdmgr get-updates || warn "No updates found (or metadata not ready yet)."
+    if confirm "Apply firmware updates now?"; then
+        fwupdmgr update
+    fi
     sudo systemctl enable --now fwupd-refresh.timer
-}
+    success "fwupd configured."
+fi
 
-printf "[INFO] Setting up yay\n"
-setup_yay
+section "7.7 · Hyprland Desktop"
+if skip_confirm "Install Hyprland and desktop packages?"; then
+    sudo pacman -S --noconfirm \
+        hyprland hyprlang hyprpaper \
+        hyprlock hypridle hyprpolkitagent \
+        hyprshot kitty waybar swaync \
+        thunar thunar-volman gvfs ttf-jetbrains-mono-nerd \
+        zip unzip unrar tumbler xdg-user-dirs xdg-desktop-portal-hyprland \
+        ripgrep pavucontrol npm python nodejs tree-sitter-cli \
+        libreoffice-fresh firefox btop gdu
 
-printf "[INFO] Checking and enabling trim if available\n"
-enable_trim
+    if command -v yay &>/dev/null; then
+        yay -S --noconfirm walker elephant elephant-desktopapplications
+        success "Walker and Elephant installed from AUR."
+    else
+        warn "Yay not found — skipping Walker and Elephant (AUR packages)."
+    fi
 
-printf "[INFO] Adding pacman limine hook\n"
-add_pacman_limine_hook
+    success "Hyprland packages installed."
+    info "New to Hyprland? Start here: https://wiki.hypr.land/Getting-Started/Master-Tutorial/"
+fi
 
-printf "[INFO] Creating swapfile\n"
-add_swap
+section "8 · Quality of Life"
+if skip_confirm "Install nwg-look for GTK dark theme (Adwaita-dark)?"; then
+    sudo pacman -S --noconfirm nwg-look
+    success "nwg-look installed. Run 'nwg-look' and select Adwaita-dark."
+fi
 
-printf "[INFO] Configuring snapper\n"
-configure_snapper
-
-printf "[INFO] Adding automatic firmware updates\n"
-add_automatic_firmware_updates
-
-install_complete=1
-printf "[INFO] Installation complete\n"
+section "Post-Install Complete"
+echo -e "${GREEN}Everything is set up. A few reminders:${RESET}"
+echo ""
+echo "  • Run 'nwg-look' to apply Adwaita-dark GTK theme"
+echo "  • Start Hyprland with: start-hyprland"
+echo "  • Refer to https://wiki.hypr.land for Hyprland configuration"
+echo ""
+success "Enjoy your Arch Linux system!"
