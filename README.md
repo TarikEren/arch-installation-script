@@ -38,5 +38,5 @@ chmod +x post_install.sh
 and follow the prompts.
 
 #### TODOs:
-- [ ] Fix Snapper Limine snapshot count mismatches
+- [ ] FIX BOOT ISSUE AFTER POST INSTALL
 - [ ] Run further testing
