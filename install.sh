@@ -1,371 +1,383 @@
-install_complete=0
-keymap="us"
-disk=""
-username=""
-host_name=""
-password=""
-microcode=""
-gpu_driver=""
-root_disk=""
-packages=(base linux linux-firmware base-devel btrfs-progs efibootmgr limine networkmanager iwd dhcpcd cryptsetup util-linux git bash-completion avahi acpi acpi_call acpid alsa-utils nvim pipewire pipewire-alsa pipewire-pulse pipewire-jack wireplumber sof-firmware firewalld bluez bluez-utils cups openssh reflector man sudo rsync udisks2 ttf-jetbrains-mono-nerd)
+#!/bin/bash
 
-# Fail quick and loud
 set -euo pipefail
 
-# Root check
-if [ "$(id -u)" -ne 0 ]; then
-    printf "[ERROR] Run this script as root\n"
-    exit -1
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+CYAN='\033[0;36m'
+BOLD='\033[1m'
+RESET='\033[0m'
+
+info() { echo -e "${CYAN}[INFO]${RESET}  $*"; }
+success() { echo -e "${GREEN}[OK]${RESET}    $*"; }
+warn() { echo -e "${YELLOW}[WARN]${RESET}  $*"; }
+error() {
+    echo -e "${RED}[ERROR]${RESET} $*"
+    exit 1
+}
+section() { echo -e "\n${BOLD}${GREEN}══ $* ══${RESET}\n"; }
+
+confirm() {
+    read -rp "$(echo -e "${YELLOW}$* [y/N]: ${RESET}")" ans
+    [[ "${ans,,}" == "y" ]]
+}
+
+section "Arch Linux Interactive Installer"
+echo "This script will guide you through a full Arch Linux installation."
+echo "BTRFS on LUKS, Limine bootloader, no desktop environment."
+echo ""
+warn "ALL DATA on the selected disk will be DESTROYED."
+echo ""
+
+# Disk
+echo "Available disks:"
+lsblk -d -o NAME,SIZE,MODEL | grep -v loop
+echo ""
+read -rp "$(echo -e "${CYAN}Enter disk name (e.g. nvme0n1, sda): ${RESET}")" DISK
+[[ -b "/dev/$DISK" ]] || error "Disk /dev/$DISK not found."
+
+# Hostname
+read -rp "$(echo -e "${CYAN}Hostname: ${RESET}")" HOSTNAME
+[[ -n "$HOSTNAME" ]] || error "Hostname cannot be empty."
+
+# Username
+read -rp "$(echo -e "${CYAN}Username: ${RESET}")" USERNAME
+[[ -n "$USERNAME" ]] || error "Username cannot be empty."
+
+# Timezone
+read -rp "$(echo -e "${CYAN}Timezone (e.g. Europe/Istanbul): ${RESET}")" TIMEZONE
+[[ -f "/usr/share/zoneinfo/$TIMEZONE" ]] || error "Timezone '$TIMEZONE' not found."
+
+# Locale
+read -rp "$(echo -e "${CYAN}Primary locale (e.g. tr_TR.UTF-8): ${RESET}")" PRIMARY_LOCALE
+read -rp "$(echo -e "${CYAN}System language (e.g. en_US.UTF-8): ${RESET}")" LANG_LOCALE
+read -rp "$(echo -e "${CYAN}Keymap (e.g. trq, us, de): ${RESET}")" KEYMAP
+
+# CPU microcode
+echo ""
+echo "CPU microcode:"
+echo "  1) intel-ucode"
+echo "  2) amd-ucode"
+echo "  3) None"
+read -rp "$(echo -e "${CYAN}Choice [1/2/3]: ${RESET}")" CPU_CHOICE
+case "$CPU_CHOICE" in
+1) UCODE="intel-ucode" ;;
+2) UCODE="amd-ucode" ;;
+*) UCODE="" ;;
+esac
+
+# GPU driver
+echo ""
+echo "GPU driver:"
+echo "  1) nvidia-open (NVIDIA, open kernel module)"
+echo "  2) nvidia       (NVIDIA, proprietary)"
+echo "  3) xf86-video-amdgpu"
+echo "  4) None / other (add manually later)"
+read -rp "$(echo -e "${CYAN}Choice [1/2/3/4]: ${RESET}")" GPU_CHOICE
+case "$GPU_CHOICE" in
+1) GPU_PKG="nvidia-open" ;;
+2) GPU_PKG="nvidia" ;;
+3) GPU_PKG="xf86-video-amdgpu" ;;
+*) GPU_PKG="" ;;
+esac
+
+# Limine: compliant vs non-compliant motherboard
+echo ""
+echo "Limine EFI placement:"
+echo "  1) Standard  — /EFI/limine/BOOTX64.EFI  (most boards)"
+echo "  2) Fallback  — /EFI/BOOT/BOOTX64.EFI    (non-compliant boards, e.g. some MSI)"
+read -rp "$(echo -e "${CYAN}Choice [1/2]: ${RESET}")" LIMINE_CHOICE
+if [[ "$LIMINE_CHOICE" == "2" ]]; then
+    LIMINE_DIR="EFI/BOOT"
+    LIMINE_EFI_PATH='\EFI\BOOT\BOOTX64.EFI'
+else
+    LIMINE_DIR="EFI/limine"
+    LIMINE_EFI_PATH='\EFI\limine\BOOTX64.EFI'
 fi
 
-cleanup() {
-    if [[ $install_complete -eq 1 ]]; then
-        return
-    fi
-    printf "[WARN] Script interrupted or failed — cleaning up...\n"
-    umount -R /mnt 2>/dev/null || true
-    cryptsetup close root 2>/dev/null || true
-}
+# zstd compression
+echo ""
+read -rp "$(echo -e "${CYAN}Enable zstd:1 compression on BTRFS? [Y/n]: ${RESET}")" COMP_ANS
+BTRFS_OPTS="noatime"
+[[ "${COMP_ANS,,}" != "n" ]] && BTRFS_OPTS="compress=zstd:1,noatime"
 
-trap cleanup EXIT
+# Swap / hibernation
+read -rp "$(echo -e "${CYAN}Create a swapfile for hibernation? [y/N]: ${RESET}")" SWAP_ANS
+CREATE_SWAP=false
+if [[ "${SWAP_ANS,,}" == "y" ]]; then
+    CREATE_SWAP=true
+    read -rp "$(echo -e "${CYAN}Swapfile size (e.g. 16g, 32g): ${RESET}")" SWAP_SIZE
+fi
 
-connect_to_wifi() {
-    while true; do
-        printf "[INFO] Scanning for Wi-Fi networks...\n"
+# Summary
+section "Installation Summary"
+echo -e "  Disk         : ${BOLD}/dev/$DISK${RESET}"
+echo -e "  Hostname     : ${BOLD}$HOSTNAME${RESET}"
+echo -e "  Username     : ${BOLD}$USERNAME${RESET}"
+echo -e "  Timezone     : ${BOLD}$TIMEZONE${RESET}"
+echo -e "  Locale       : ${BOLD}$PRIMARY_LOCALE / $LANG_LOCALE${RESET}"
+echo -e "  Keymap       : ${BOLD}$KEYMAP${RESET}"
+echo -e "  Microcode    : ${BOLD}${UCODE:-none}${RESET}"
+echo -e "  GPU driver   : ${BOLD}${GPU_PKG:-none}${RESET}"
+echo -e "  Limine dir   : ${BOLD}$LIMINE_DIR${RESET}"
+echo -e "  BTRFS opts   : ${BOLD}$BTRFS_OPTS${RESET}"
+echo -e "  Swap         : ${BOLD}$CREATE_SWAP${RESET}"
+echo ""
 
-        mapfile -t networks < <(
-            nmcli -t -f SSID,SIGNAL,SECURITY dev wifi list --rescan yes |
-                awk -F: 'NF >= 3 && $1 != "" { print }' |
-                sort -u
-        )
+confirm "Proceed? This will ERASE /dev/$DISK." || error "Aborted."
 
-        if ((${#networks[@]} == 0)); then
-            printf "[ERROR] No Wi-Fi networks found.\n"
-            return 1
-        fi
+section "Step 0 · Console Setup"
+setfont ter-132b 2>/dev/null || true
+loadkeys "$KEYMAP" || warn "Could not load keymap '$KEYMAP', continuing."
+success "Console configured."
 
-        printf "[INFO] Available networks:\n"
-        for i in "${!networks[@]}"; do
-            IFS=: read -r ssid signal security <<<"${networks[$i]}"
-            printf '%2d) %-32s  signal=%-3s  security=%s\n' \
-                $((i + 1)) "$ssid" "$signal" "$security"
-        done
+section "Step 1 · Internet Connectivity"
+if ! ping -c2 archlinux.org &>/dev/null; then
+    warn "No internet detected."
+    echo "To connect via WiFi run: iwctl station <device> connect <SSID>"
+    echo "Re-run this script once connected."
+    exit 1
+fi
+pacman -Syy --noconfirm archlinux-keyring
+success "Internet OK, keyring updated."
 
-        read -r -p "Select network number: " choice
+section "Step 2 · Disk Partitioning & Encryption"
+PART1="/dev/${DISK}p1" # EFI  (nvme-style)
+PART2="/dev/${DISK}p2" # LUKS
+# Handle non-nvme disks (sda1/sda2)
+if [[ ! "$DISK" =~ nvme ]]; then
+    PART1="/dev/${DISK}1"
+    PART2="/dev/${DISK}2"
+fi
 
-        if ! [[ "$choice" =~ ^[0-9]+$ ]] || ((choice < 1 || choice > ${#networks[@]})); then
-            printf "[ERROR] Invalid selection.\n"
-            continue
-        fi
+info "Wiping $DISK..."
+sgdisk --zap-all "/dev/$DISK"
 
-        IFS=: read -r ssid signal security <<<"${networks[$((choice - 1))]}"
+info "Creating partitions..."
+parted --script "/dev/$DISK" \
+    mklabel gpt \
+    mkpart ESP fat32 1MiB 2049MiB \
+    set 1 esp on \
+    mkpart Linux btrfs 2050MiB 100%
 
-        echo
-        read -r -s -p "[PROMPT] Password for '$ssid' (leave blank for open network): " wifi_password
-        echo
+info "Formatting EFI partition..."
+mkfs.fat -F 32 "$PART1"
 
-        printf "[INFO] Connecting to '$ssid'...\n"
-        if [[ -n "$wifi_password" ]]; then
-            if nmcli dev wifi connect "$ssid" password "$wifi_password"; then
-                printf "[INFO] Connected to '$ssid'.\n"
-                return 0
-            fi
-        else
-            if nmcli dev wifi connect "$ssid"; then
-                printf "[INFO] Connected to '$ssid'.\n"
-                return 0
-            fi
-        fi
+info "Setting up LUKS encryption on $PART2..."
+echo "You will be prompted to set your disk encryption passphrase."
+cryptsetup luksFormat "$PART2"
+echo "Now enter your passphrase to open the container."
+cryptsetup open "$PART2" root
 
-        printf "[ERROR] Failed to connect to '$ssid'. Returning to network list...\n"
-    done
-}
+info "Formatting BTRFS on /dev/mapper/root..."
+mkfs.btrfs /dev/mapper/root
+mount /dev/mapper/root /mnt
 
-handle_connection() {
-    printf "[INFO] Checking internet connectivity...\n"
-    echo -e "GET http://google.com HTTP/1.0\n\n" | nc google.com 80 >/dev/null 2>&1
-    if [ $? -eq 0 ]; then
-        printf "[INFO] Connected to internet\n"
-    else
-        if ! connect_to_wifi; then
-            printf "[ERROR] Network connection failed. Solve network connection issues and re-run script.\n"
-            exit 1
-        fi
-    fi
-}
+info "Creating BTRFS subvolumes..."
+btrfs subvolume create /mnt/@
+btrfs subvolume create /mnt/@home
+btrfs subvolume create /mnt/@var_log
+btrfs subvolume create /mnt/@var_cache
+umount /mnt
 
-get_keyboard_layout() {
-    while true; do
-        read -p "[PROMPT] Enter keyboard layout. (Leave empty for 'us'): " usr_key_layout
-        if localectl list-keymaps | grep -x "$usr_key_layout" >/dev/null; then
-            printf "[INFO] Set '%s' as keyboard keymap\n" "$usr_key_layout"
-            keymap=$usr_key_layout
-            break
-        elif [ -z "$usr_key_layout" ]; then
-            printf "[INFO] Set 'us' as keyboard keymap\n"
-            keymap="us"
-            break
-        else
-            printf "[ERROR] Invalid layout\n"
-        fi
-    done
-}
+info "Mounting subvolumes..."
+mount -o "${BTRFS_OPTS},subvol=@" /dev/mapper/root /mnt
+mount --mkdir -o "${BTRFS_OPTS},subvol=@home" /dev/mapper/root /mnt/home
+mount --mkdir -o "${BTRFS_OPTS},subvol=@var_log" /dev/mapper/root /mnt/var/log
+mount --mkdir -o "${BTRFS_OPTS},subvol=@var_cache" /dev/mapper/root /mnt/var/cache
+mount --mkdir "$PART1" /mnt/boot
 
-get_locale() {
-    while true; do
-        read -p "[PROMPT] Enter locale in the form of xx_XX. (Leave empty for en_US): " usr_locale
-        if [[ "$usr_locale" == "" ]]; then
-            locale="en_US"
-            break
-        elif [[ "$usr_locale" =~ ^[a-z]{2}_[A-Z]{2}$ ]]; then
-            locale="$usr_locale"
-            break
-        else
-            printf "[ERROR] Invalid locale format. Expected format: xx_XX (e.g. en_US)\n"
-        fi
-    done
-    printf "[INFO] Using locale: %s\n" "$locale"
-}
+success "Partitions ready."
 
-get_usr_info() {
-    while [ -z "$host_name" ]; do
-        read -p "[PROMPT] Enter host name: " host_name
-    done
+section "Step 3 · Installing Base Packages"
+PKGS=(
+    # Base (never remove)
+    base linux linux-firmware base-devel btrfs-progs efibootmgr limine
+    networkmanager iwd dhcpcd cryptsetup util-linux
+    # Extras
+    git bash-completion avahi acpi acpi_call acpid alsa-utils neovim
+    pipewire pipewire-alsa pipewire-pulse pipewire-jack wireplumber
+    sof-firmware firewalld bluez bluez-utils cups openssh snap-pac
+    reflector man sudo rsync udisks2
+)
+[[ -n "$UCODE" ]] && PKGS+=("$UCODE")
+[[ -n "$GPU_PKG" ]] && PKGS+=("$GPU_PKG")
 
-    while [ -z "$username" ]; do
-        read -p "[PROMPT] Enter root user name: " username
-    done
+pacstrap -K /mnt "${PKGS[@]}"
+success "Base packages installed."
 
-    while [ -z "$password" ]; do
-        read -p "[PROMPT] Enter password (Root / Encryption / User): " password
-    done
-}
+section "Step 4 · Generating fstab & Chroot Configuration"
+genfstab -U /mnt >>/mnt/etc/fstab
+success "fstab generated."
 
-get_disk() {
-    mapfile -t disks < <(
-        lsblk -dn -o NAME,SIZE,TYPE | awk '$3 == "disk"'
-    )
+# Get LUKS UUID before entering chroot
+LUKS_UUID=$(cryptsetup luksUUID "$PART2")
+info "LUKS UUID: $LUKS_UUID"
 
-    if ((${#disks[@]} == 0)); then
-        printf "[ERROR] No disks found\n"
-        exit 1
-    fi
+# Write a chroot script that will be executed inside arch-chroot
+cat >/mnt/root/chroot-setup.sh <<CHROOT_EOF
+#!/bin/bash
+set -euo pipefail
 
-    printf "Available disks:\n"
-    for i in "${!disks[@]}"; do
-        read -r name size type <<<"${disks[$i]}"
-        printf '%2d- /dev/%-8s %-10s %s\n' "$((i + 1))" "$name" "$size" "$type"
-    done
+TIMEZONE="${TIMEZONE}"
+PRIMARY_LOCALE="${PRIMARY_LOCALE}"
+LANG_LOCALE="${LANG_LOCALE}"
+KEYMAP="${KEYMAP}"
+HOSTNAME="${HOSTNAME}"
+USERNAME="${USERNAME}"
+LUKS_UUID="${LUKS_UUID}"
+LIMINE_DIR="${LIMINE_DIR}"
+LIMINE_EFI_PATH="${LIMINE_EFI_PATH}"
+DISK="${DISK}"
+CREATE_SWAP="${CREATE_SWAP}"
+SWAP_SIZE="${SWAP_SIZE:-}"
 
-    while true; do
-        read -r -p "[PROMPT] Select disk number: " disk
-        if [[ "$disk" =~ ^[0-9]+$ ]] && ((disk >= 1 && disk <= ${#disks[@]})); then
-            printf "[PROMPT] The selected disk will be completely wiped. All partition data and files will be lost.\n"
-            read -r -p "Do you want to continue (y/n): " cont_opt
-            if [[ $cont_opt == [yY] ]]; then
-                selected_disk="/dev/${disks[$((disk - 1))]%% *}"
-                break
-            else
-                printf "[INFO] Exiting...\n"
-                exit 1
-            fi
-        else
-            printf "[ERROR] Invalid selection.\n"
-        fi
-    done
+RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; CYAN='\033[0;36m'; RESET='\033[0m'
+info()    { echo -e "\${CYAN}[INFO]\${RESET}  \$*"; }
+success() { echo -e "\${GREEN}[OK]\${RESET}    \$*"; }
+warn()    { echo -e "\${YELLOW}[WARN]\${RESET}  \$*"; }
 
-    printf "[INFO] Selected disk: %s\n" "$selected_disk"
-    disk="$selected_disk"
-}
-handle_partitions() {
-    printf "[INFO] Clearing disk and creating partitions\n"
-    sgdisk -Zo "$disk" &>/dev/null
-    parted --script "$disk" mklabel gpt mkpart ESP fat32 1MiB 2049MiB set 1 esp on mkpart Linux btrfs 2050MiB 100%
-    local ESP="/dev/disk/by-partlabel/ESP"
-    local LINUX="/dev/disk/by-partlabel/Linux"
+# Timezone & clock
+ln -sf "/usr/share/zoneinfo/\${TIMEZONE}" /etc/localtime
+hwclock --systohc
+success "Timezone set to \$TIMEZONE"
 
-    printf "[INFO] Notifying system about partitions\n"
-    udevadm settle
-    partprobe "$disk"
+# Locale
+echo -e "\${PRIMARY_LOCALE} UTF-8\n\${LANG_LOCALE} UTF-8" > /etc/locale.gen
+locale-gen
+echo "LANG=\${LANG_LOCALE}" > /etc/locale.conf
+echo "KEYMAP=\${KEYMAP}" > /etc/vconsole.conf
+success "Locale configured."
 
-    printf "[INFO] Setting EFI partition\n"
-    mkfs.fat -F 32 "$ESP" &>/dev/null
+# Hostname
+echo "\${HOSTNAME}" > /etc/hostname
+success "Hostname set to \$HOSTNAME"
 
-    printf "[INFO] Setting LUKS encryption\n"
-    echo -n "$password" | cryptsetup luksFormat "$LINUX" -d - &>/dev/null
-    echo -n "$password" | cryptsetup open "$LINUX" root -d -
-    root_disk="/dev/mapper/root"
+# Root password
+echo ""
+echo "Set the ROOT password:"
+passwd
 
-    printf "[INFO] Setting root BTRFS partition\n"
-    mkfs.btrfs "$root_disk" &>/dev/null
+# Create user
+useradd -mg wheel "\${USERNAME}"
+echo ""
+echo "Set password for \${USERNAME}:"
+passwd "\${USERNAME}"
 
-    printf "[INFO] Mounting disk and creating subvolumes\n"
-    mount "$root_disk" /mnt
-    btrfs subvolume create /mnt/@
-    btrfs subvolume create /mnt/@home
-    btrfs subvolume create /mnt/@var_log
-    btrfs subvolume create /mnt/@var_cache
-    umount /mnt
+# sudoers
+sed -i 's/^# %wheel ALL=(ALL:ALL) ALL/%wheel ALL=(ALL:ALL) ALL/' /etc/sudoers
+success "sudo configured for wheel group."
 
-    printf "[INFO] Mounting partitions\n"
-    MOUNT_ARGS="compress=zstd:1,noatime"
-    mount -o "$MOUNT_ARGS",subvol=@ "$root_disk" /mnt
-    mount --mkdir -o "$MOUNT_ARGS",subvol=@home "$root_disk" /mnt/home
-    mount --mkdir -o "$MOUNT_ARGS",subvol=@var_log "$root_disk" /mnt/var/log
-    mount --mkdir -o "$MOUNT_ARGS",subvol=@var_cache "$root_disk" /mnt/var/cache
-    mount --mkdir "$ESP" /mnt/boot
-}
+# mkinitcpio
+cat > /etc/mkinitcpio.conf << 'MKINIT'
+MODULES=(btrfs)
+BINARIES=(/usr/bin/btrfs)
+FILES=()
+HOOKS=(base udev autodetect microcode modconf kms keyboard keymap block encrypt filesystems resume fsck)
+MKINIT
+mkinitcpio -P
+success "initramfs generated."
 
-get_cpu_and_gpu() {
-    printf "[INFO] Checking CPU info\n"
-    local cpu=$(grep vendor_id /proc/cpuinfo)
-    if [[ "$cpu" == *"AuthenticAMD"* ]]; then
-        packages+=(amd-ucode)
-        printf "[INFO] AMD CPU detected\n"
-    else
-        packages+=(intel-ucode)
-        printf "[INFO] Intel CPU detected\n"
-    fi
+# Limine
+mkdir -p "/boot/\${LIMINE_DIR}"
+cp /usr/share/limine/BOOTX64.EFI "/boot/\${LIMINE_DIR}/"
 
-    printf "[INFO] Checking GPU info\n"
-    # TODO: Implement a more detailed gpu detection
-    local gpu=$(lspci -vnn | grep -i VGA | grep -i NVIDIA)
-    if [[ "$gpu" ]]; then
-        packages+=(nvidia-open)
-    fi
-}
+efibootmgr --create --disk "/dev/\${DISK}" --part 1 \
+    --label "Arch Linux Limine" \
+    --loader "\${LIMINE_EFI_PATH}" --unicode
+success "Limine EFI entry created."
 
-configure_limine() {
-    local root_uuid=$(cryptsetup luksUUID /dev/disk/by-partlabel/Linux)
-    local conf_path=""
-    local efi_bin_path=""
-    local efi_str_bin_path=""
-    printf "[INFO] Setting up limine bootloader\n"
-    if dmidecode -s baseboard-manufacturer | grep -qi micro-star; then
-        printf "[INFO] MSI motherboard detected, using fallback path\n"
-        conf_path="/boot/EFI/BOOT/limine.conf"
-        efi_bin_path="/boot/EFI/BOOT/"
-        efi_str_bin_path="\\EFI\\BOOT\\BOOTX64.EFI"
-    else
-        printf "[INFO] Using default limine configuration\n"
-        conf_path="/boot/EFI/limine/limine.conf"
-        efi_bin_path="/boot/EFI/limine/"
-        efi_str_bin_path="\\EFI\\limine\\BOOTX64.EFI"
-    fi
-
-    printf "[INFO] Creating paths and boot entry\n"
-    arch-chroot /mnt /bin/bash <<EOF
-        mkdir -p $efi_bin_path
-        cp /usr/share/limine/BOOTX64.EFI $efi_bin_path
-        efibootmgr --create --disk $disk --part 1 --label "Arch Linux Limine Bootloader" --loader '$efi_str_bin_path' --unicode
-EOF
-
-    printf "[INFO] Generating Limine configuration\n"
-    cat >/mnt/"$conf_path" <<EOF
+# Limine config
+LIMINE_CONF="/boot/\${LIMINE_DIR}/limine.conf"
+cat > "\${LIMINE_CONF}" << LIMCONF
 timeout: 3
 
 /Arch Linux
     protocol: linux
     path: boot():/vmlinuz-linux
-    cmdline: cryptdevice=UUID=$root_uuid:root root=/dev/mapper/root rw rootflags=subvol=@ rootfstype=btrfs
+    cmdline: cryptdevice=UUID=\${LUKS_UUID}:root root=/dev/mapper/root rw rootflags=subvol=@ rootfstype=btrfs
     module_path: boot():/initramfs-linux.img
 
 /Arch Linux (fallback)
     protocol: linux
     path: boot():/vmlinuz-linux
-    cmdline: cryptdevice=UUID=$root_uuid:root root=/dev/mapper/root rw rootflags=subvol=@ rootfstype=btrfs
+    cmdline: cryptdevice=UUID=\${LUKS_UUID}:root root=/dev/mapper/root rw rootflags=subvol=@ rootfstype=btrfs
     module_path: boot():/initramfs-linux-fallback.img
-EOF
-}
+LIMCONF
+success "limine.conf written to \${LIMINE_CONF}"
 
-configure_system_details() {
-    printf "[INFO] Detecting timezone...\n"
-    local timezone=$(curl -s --max-time 5 https://ipapi.co/timezone)
+# Pacman hook for Limine
+mkdir -p /etc/pacman.d/hooks
+cat > /etc/pacman.d/hooks/99-limine.hook << HOOK
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Package
+Target = limine
 
-    # Validate: must look like Region/City
-    if [[ ! "$timezone" =~ ^[A-Za-z_]+/[A-Za-z_/]+$ ]]; then
-        printf "[WARN] Could not detect timezone automatically.\n"
-        read -p "[PROMPT] Enter timezone (e.g. Europe/Istanbul): " timezone
+[Action]
+Description = Deploying Limine after upgrade...
+When = PostTransaction
+Exec = /usr/bin/cp /usr/share/limine/BOOTX64.EFI /boot/\${LIMINE_DIR}/
+HOOK
+success "Limine pacman hook created."
+
+# Swap
+if [[ "\${CREATE_SWAP}" == "true" ]]; then
+    btrfs subvolume create /swap
+    btrfs filesystem mkswapfile --size "\${SWAP_SIZE}" --uuid clear /swap/swapfile
+    swapon -p 0 /swap/swapfile
+    echo "/swap/swapfile none swap defaults,pri=0 0 0" >> /etc/fstab
+
+    # Compute physical offset required for BTRFS swapfile resume.
+    # btrfs inspect-internal map-swapfile returns the physical block offset
+    # that the kernel needs in resume_offset= (not the file offset from filefrag).
+    RESUME_OFFSET=\$(btrfs inspect-internal map-swapfile -r /swap/swapfile 2>/dev/null | head -1)
+    if [[ -z "\${RESUME_OFFSET}" ]]; then
+        warn "Could not compute swap offset — hibernation cmdline NOT updated."
+        warn "After boot, run: btrfs inspect-internal map-swapfile -r /swap/swapfile"
+        warn "Then add resume=/dev/mapper/root resume_offset=<value> to limine.conf manually."
+    else
+        # Patch every cmdline in limine.conf to add resume parameters
+        sed -i "s|^\(\s*cmdline:.*rootfstype=btrfs\)|\1 resume=/dev/mapper/root resume_offset=\${RESUME_OFFSET}|" "\${LIMINE_CONF}"
+        success "Hibernation: resume=/dev/mapper/root resume_offset=\${RESUME_OFFSET} added to limine.conf"
     fi
-    printf "[INFO] Setting local time and language...\n"
-    printf "%s\nen_US.UTF-8 UTF-8\n" "$locale" >/mnt/etc/locale.gen
-    echo LANG="en_US.UTF-8" >/mnt/etc/locale.conf
-    echo KEYMAP="$keymap" >>/mnt/etc/vconsole.conf
-    arch-chroot /mnt /bin/bash <<EOF
-        ln -sf /usr/share/zoneinfo/$timezone /etc/localtime &>/dev/null
-        locale-gen &> /dev/null
-        hwclock --systohc
-EOF
 
-    printf "[INFO] Setting up user...\n"
-    echo "root:$password" | arch-chroot /mnt chpasswd
-    echo "%wheel ALL=(ALL:ALL) ALL" >/mnt/etc/sudoers.d/wheel
-    echo "$host_name" >/mnt/etc/hostname
-    arch-chroot /mnt useradd -m -G wheel -s /bin/bash "$username"
-    echo "$username:$password" | arch-chroot /mnt chpasswd
-}
-
-# Get network connection
-handle_connection
-
-# Handle keyboard layout
-get_keyboard_layout
-
-# Get locale
-get_locale
-
-# Handle host name, user name and password
-get_usr_info
-
-# List disk names and prompt
-get_disk
-
-# Present config to the user
-printf "########## SYSTEM CONFIGURATION ##########\n"
-printf "Username: %s\nPassword: %s\nKeyboard Layout: %s\nDisk Name: %s\n" "$username" "$password" "$keymap" "$disk"
-read -r -p "[PROMPT] Would you like to proceed (y/n): " confirm
-if ! [[ $confirm == [yY] ]]; then
-    printf "[INFO] Exiting...\n"
-    exit 1
+    mkinitcpio -P   # Rebuild with resume hook active
+    success "Swapfile created at /swap/swapfile (\${SWAP_SIZE})"
 fi
 
-# Handle partitions
-handle_partitions
+# Enable Services
+# NetworkManager is the sole network stack — it manages WiFi via iwd as a
+# backend internally. Enabling dhcpcd, iwd, or systemd-networkd separately
+# alongside NM causes conflicts and is not needed.
+SERVICES=(NetworkManager systemd-resolved bluetooth cups avahi-daemon
+          firewalld acpid reflector.timer)
+for svc in "\${SERVICES[@]}"; do
+    systemctl enable "\${svc}" 2>/dev/null && echo "  enabled \${svc}" || true
+done
+success "Services enabled."
 
-# Get CPU and GPU model
-get_cpu_and_gpu
+echo ""
+echo -e "\${GREEN}Chroot configuration complete.\${RESET}"
+CHROOT_EOF
 
-printf "[INFO] Refreshing package database with keyring and installing packages...\n"
-pacman -Syy --noconfirm archlinux-keyring
-pacman-key --init
-pacman-key --populate archlinux
-pacstrap -K /mnt --noconfirm "${packages[@]}"
+chmod +x /mnt/root/chroot-setup.sh
+info "Running configuration inside chroot..."
+arch-chroot /mnt /root/chroot-setup.sh
+rm /mnt/root/chroot-setup.sh
 
-printf "[INFO] Generating fstab...\n"
-genfstab -U /mnt >>/mnt/etc/fstab
-
-printf "[INFO] Generating mkinitcpio.conf...\n"
-cat >/mnt/etc/mkinitcpio.conf <<EOF
-MODULES=(btrfs)
-BINARIES=(/usr/bin/btrfs)
-FILES=()
-HOOKS=(base udev autodetect microcode modconf kms keyboard keymap block encrypt filesystems resume fsck)
-EOF
-
-configure_system_details
-
-printf "[INFO] Generating system images...\n"
-arch-chroot /mnt /bin/bash <<EOF
-    mkinitcpio -P &> /dev/null
-EOF
-
-configure_limine
-
-printf "[INFO] Finalizing system installation...\n"
-printf "[INFO] Starting services pre-reboot...\n"
-arch-chroot /mnt /bin/bash <<EOF
-    systemctl enable NetworkManager dhcpcd iwd systemd-networkd systemd-resolved bluetooth cups avahi-daemon firewalld acpid reflector.timer
-EOF
-
-install_complete=1
-printf "[INFO] Installation completed. You may now reboot.\n"
+section "Step 6 · Finalizing"
+success "Installation complete!"
+echo ""
+echo "Next steps:"
+echo "  1. Remove the USB/ISO."
+echo "  2. Reboot, unlock your disk and log in."
+echo "  3. Run ${BOLD}arch-post-install.sh${RESET} for post-install steps (Hyprland, Yay, Snapper…)."
+echo ""
+confirm "Unmount and reboot now?" && {
+    umount -R /mnt
+    cryptsetup close root
+    reboot
+}
