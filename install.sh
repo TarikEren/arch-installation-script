@@ -349,11 +349,8 @@ if [[ "\${CREATE_SWAP}" == "true" ]]; then
 fi
 
 # Enable Services
-# NetworkManager is the sole network stack — it manages WiFi via iwd as a
-# backend internally. Enabling dhcpcd, iwd, or systemd-networkd separately
-# alongside NM causes conflicts and is not needed.
 SERVICES=(NetworkManager systemd-resolved bluetooth cups avahi-daemon
-          firewalld acpid reflector.timer)
+          firewalld acpid reflector.timer iwd dhcpcd)
 for svc in "\${SERVICES[@]}"; do
     systemctl enable "\${svc}" 2>/dev/null && echo "  enabled \${svc}" || true
 done
