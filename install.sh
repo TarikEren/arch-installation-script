@@ -197,9 +197,9 @@ PKGS=(
     networkmanager iwd dhcpcd cryptsetup util-linux
     # Extras
     git bash-completion avahi acpi acpi_call acpid alsa-utils neovim
-    pipewire pipewire-alsa pipewire-pulse pipewire-jack wireplumber
+    vim pipewire pipewire-alsa pipewire-pulse pipewire-jack wireplumber
     sof-firmware firewalld bluez bluez-utils cups openssh snap-pac
-    reflector man sudo rsync udisks2
+    reflector man sudo rsync udisks2 rtkit
 )
 [[ -n "$UCODE" ]] && PKGS+=("$UCODE")
 [[ -n "$GPU_PKG" ]] && PKGS+=("$GPU_PKG")
