@@ -382,7 +382,7 @@ fi
 
 # Enable Services
 SERVICES=(NetworkManager systemd-resolved bluetooth cups avahi-daemon
-          firewalld acpid reflector.timer iwd dhcpcd)
+          firewalld acpid reflector.timer)
 for svc in "\${SERVICES[@]}"; do
     systemctl enable "\${svc}" 2>/dev/null && echo "  enabled \${svc}" || true
 done
