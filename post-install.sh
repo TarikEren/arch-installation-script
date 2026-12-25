@@ -188,27 +188,7 @@ if skip_confirm "Install and configure Snapper?"; then
         warn "/etc/default/limine not found — skipping ROOT_SNAPSHOTS_PATH."
     fi
 
-    # Add //Snapshots to limine.conf if not already present
-    LIMINE_CONF=""
-    for f in /boot/EFI/limine/limine.conf /boot/EFI/BOOT/limine.conf /boot/limine.conf; do
-        [[ -f "$f" ]] && {
-            LIMINE_CONF="$f"
-            break
-        }
-    done
-
-    if [[ -n "$LIMINE_CONF" ]]; then
-        if ! grep -q '//Snapshots' "$LIMINE_CONF"; then
-            # Append //Snapshots after the last cmdline line
-            sudo sed -i '/^\s*cmdline:.*rootfstype=btrfs/a \\n  \/\/Snapshots' "$LIMINE_CONF"
-            success "//Snapshots entry added to $LIMINE_CONF"
-        else
-            success "//Snapshots already present in $LIMINE_CONF"
-        fi
-    else
-        warn "limine.conf not found — add '//Snapshots' manually after your last cmdline entry."
-    fi
-
+    # Adds the //Snapshots menu to /boot/limine.conf itself if it is missing
     sudo limine-snapper-sync &&
         sudo systemctl enable --now limine-snapper-sync.service &&
         success "limine-snapper-sync enabled." ||
