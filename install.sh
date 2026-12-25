@@ -71,14 +71,12 @@ esac
 echo ""
 echo "GPU driver:"
 echo "  1) nvidia-open (NVIDIA, open kernel module)"
-echo "  2) nvidia       (NVIDIA, proprietary)"
-echo "  3) xf86-video-amdgpu"
-echo "  4) None / other (add manually later)"
-read -rp "$(echo -e "${CYAN}Choice [1/2/3/4]: ${RESET}")" GPU_CHOICE
+echo "  2) xf86-video-amdgpu"
+echo "  3) None / other (add manually later)"
+read -rp "$(echo -e "${CYAN}Choice [1/2/3]: ${RESET}")" GPU_CHOICE
 case "$GPU_CHOICE" in
 1) GPU_PKG="nvidia-open" ;;
-2) GPU_PKG="nvidia" ;;
-3) GPU_PKG="xf86-video-amdgpu" ;;
+2) GPU_PKG="xf86-video-amdgpu" ;;
 *) GPU_PKG="" ;;
 esac
 
