@@ -136,7 +136,9 @@ elif confirm "Create a swapfile for hibernation?"; then
 fi
 
 section "7.5 · Snapper (BTRFS Snapshots)"
-if skip_confirm "Install and configure Snapper?"; then
+if ! command -v yay &>/dev/null; then
+    warn "Yay not found — skipping Snapper (its Limine tools are AUR packages)."
+elif skip_confirm "Install and configure Snapper?"; then
     # The limine-* tools only manage /boot/limine.conf, but Limine prefers a
     # config next to its EFI binary. Move configs from older installs.
     for f in /boot/EFI/limine/limine.conf /boot/EFI/BOOT/limine.conf; do
