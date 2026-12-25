@@ -336,7 +336,7 @@ if [[ "\${CREATE_SWAP}" == "true" ]]; then
     # Compute physical offset required for BTRFS swapfile resume.
     # btrfs inspect-internal map-swapfile returns the physical block offset
     # that the kernel needs in resume_offset= (not the file offset from filefrag).
-    RESUME_OFFSET=\$(btrfs inspect-internal map-swapfile -r /swap/swapfile 2>/dev/null | head -1)
+    RESUME_OFFSET=\$(btrfs inspect-internal map-swapfile -r /swap/swapfile 2>/dev/null | head -1 || true)
     if [[ -z "\${RESUME_OFFSET}" ]]; then
         warn "Could not compute swap offset — hibernation cmdline NOT updated."
         warn "After boot, run: btrfs inspect-internal map-swapfile -r /swap/swapfile"

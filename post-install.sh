@@ -102,7 +102,7 @@ elif confirm "Create a swapfile for hibernation?"; then
     sudo mkinitcpio -P
 
     # Compute physical offset for BTRFS swapfile resume.
-    RESUME_OFFSET=$(sudo btrfs inspect-internal map-swapfile -r /swap/swapfile 2>/dev/null | head -1)
+    RESUME_OFFSET=$(sudo btrfs inspect-internal map-swapfile -r /swap/swapfile 2>/dev/null | head -1 || true)
     if [[ -n "$RESUME_OFFSET" ]]; then
         # Find limine.conf and patch every cmdline entry
         LIMINE_CONF=""
