@@ -173,19 +173,10 @@ if skip_confirm "Install and configure Snapper?"; then
         sudo sed -i 's/^NUMBER_LIMIT_IMPORTANT=.*/NUMBER_LIMIT_IMPORTANT="5"/' /etc/snapper/configs/"$cfg"
     done
 
-    # Limine entry tool config
-    sudo cp /etc/limine-entry-tool.conf /etc/default/limine 2>/dev/null ||
-        warn "/etc/limine-entry-tool.conf not found — skipping copy."
-
-    # Set ROOT_SNAPSHOTS_PATH automatically rather than leaving it as a manual TODO.
-    if [[ -f /etc/default/limine ]]; then
-        sudo sed -i 's|^ROOT_SNAPSHOTS_PATH=.*|ROOT_SNAPSHOTS_PATH="/@snapshots"|' /etc/default/limine
-        # If the key doesn't exist yet, append it.
-        grep -q '^ROOT_SNAPSHOTS_PATH=' /etc/default/limine ||
-            echo 'ROOT_SNAPSHOTS_PATH="/@snapshots"' | sudo tee -a /etc/default/limine >/dev/null
-        success "ROOT_SNAPSHOTS_PATH set to /@snapshots in /etc/default/limine"
-    else
-        warn "/etc/default/limine not found — skipping ROOT_SNAPSHOTS_PATH."
+    # Limine entry tool config. The snapshot path is detected automatically.
+    if [[ ! -f /etc/default/limine ]]; then
+        sudo cp /etc/limine-entry-tool.conf /etc/default/limine 2>/dev/null ||
+            warn "/etc/limine-entry-tool.conf not found — skipping copy."
     fi
 
     # Adds the //Snapshots menu to /boot/limine.conf itself if it is missing
