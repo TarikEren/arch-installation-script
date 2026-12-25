@@ -203,11 +203,11 @@ fi
 section "7.6 · Automatic Firmware Upgrades"
 if skip_confirm "Install fwupd and check for firmware updates?"; then
     sudo pacman -Syu --noconfirm fwupd
-    fwupdmgr get-devices
+    fwupdmgr get-devices || warn "Could not list firmware devices."
     fwupdmgr refresh || warn "Refresh failed (may be normal on first run)."
     fwupdmgr get-updates || warn "No updates found (or metadata not ready yet)."
     if confirm "Apply firmware updates now?"; then
-        fwupdmgr update
+        fwupdmgr update || warn "No firmware updates were applied."
     fi
     sudo systemctl enable --now fwupd-refresh.timer
     success "fwupd configured."
