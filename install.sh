@@ -284,16 +284,29 @@ efibootmgr --create --disk "/dev/\${DISK}" --part 1 \
     --loader "\${LIMINE_EFI_PATH}" --unicode
 success "Limine EFI entry created."
 
-# Limine config
-LIMINE_CONF="/boot/\${LIMINE_DIR}/limine.conf"
+# Kernel cmdline, also read by limine-mkinitcpio-hook when it generates entries
+CMDLINE="cryptdevice=UUID=\${LUKS_UUID}:root root=/dev/mapper/root rw rootflags=subvol=@ rootfstype=btrfs"
+mkdir -p /etc/kernel
+echo "\${CMDLINE}" > /etc/kernel/cmdline
+
+# Limine config. Keep it at the ESP root: the limine-* tools only manage that
+# file, and a limine.conf next to the EFI binary would take precedence over it.
+# The machine-id and the //linux sub-entry let the tools update it in place.
+systemd-machine-id-setup
+MACHINE_ID=\$(cat /etc/machine-id)
+LIMINE_CONF="/boot/limine.conf"
 cat > "\${LIMINE_CONF}" << LIMCONF
 timeout: 3
+default_entry: 2
 
-/Arch Linux
-    protocol: linux
-    path: boot():/vmlinuz-linux
-    cmdline: cryptdevice=UUID=\${LUKS_UUID}:root root=/dev/mapper/root rw rootflags=subvol=@ rootfstype=btrfs
-    module_path: boot():/initramfs-linux.img
+/+Arch Linux
+    comment: machine-id=\${MACHINE_ID}
+
+    //linux
+        protocol: linux
+        path: boot():/vmlinuz-linux
+        cmdline: \${CMDLINE}
+        module_path: boot():/initramfs-linux.img
 LIMCONF
 success "limine.conf written to \${LIMINE_CONF}"
 
@@ -329,8 +342,8 @@ if [[ "\${CREATE_SWAP}" == "true" ]]; then
         warn "After boot, run: btrfs inspect-internal map-swapfile -r /swap/swapfile"
         warn "Then add resume=/dev/mapper/root resume_offset=<value> to limine.conf manually."
     else
-        # Patch every cmdline in limine.conf to add resume parameters
-        sed -i "s|^\(\s*cmdline:.*rootfstype=btrfs\)|\1 resume=/dev/mapper/root resume_offset=\${RESUME_OFFSET}|" "\${LIMINE_CONF}"
+        # Add resume parameters to both copies of the kernel cmdline
+        sed -i "s|rootfstype=btrfs|& resume=/dev/mapper/root resume_offset=\${RESUME_OFFSET}|" "\${LIMINE_CONF}" /etc/kernel/cmdline
         success "Hibernation: resume=/dev/mapper/root resume_offset=\${RESUME_OFFSET} added to limine.conf"
     fi
 
