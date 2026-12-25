@@ -294,12 +294,6 @@ timeout: 3
     path: boot():/vmlinuz-linux
     cmdline: cryptdevice=UUID=\${LUKS_UUID}:root root=/dev/mapper/root rw rootflags=subvol=@ rootfstype=btrfs
     module_path: boot():/initramfs-linux.img
-
-/Arch Linux (fallback)
-    protocol: linux
-    path: boot():/vmlinuz-linux
-    cmdline: cryptdevice=UUID=\${LUKS_UUID}:root root=/dev/mapper/root rw rootflags=subvol=@ rootfstype=btrfs
-    module_path: boot():/initramfs-linux-fallback.img
 LIMCONF
 success "limine.conf written to \${LIMINE_CONF}"
 
