@@ -30,12 +30,26 @@ retry() {
     done
 }
 
+# Release the target disk if the installation fails, so it can be re-run
+cleanup() {
+    if mountpoint -q /mnt; then
+        umount -R /mnt || warn "Could not unmount /mnt."
+    fi
+    if [[ -e /dev/mapper/root ]]; then
+        cryptsetup close root || warn "Could not close /dev/mapper/root."
+    fi
+}
+
 section "Arch Linux Interactive Installer"
 echo "This script will guide you through a full Arch Linux installation."
 echo "BTRFS on LUKS, Limine bootloader, no desktop environment."
 echo ""
 warn "ALL DATA on the selected disk will be DESTROYED."
 echo ""
+
+if mountpoint -q /mnt || [[ -e /dev/mapper/root ]]; then
+    error "/mnt or /dev/mapper/root is in use. Run: umount -R /mnt; cryptsetup close root"
+fi
 
 # Disk
 echo "Available disks:"
@@ -167,6 +181,7 @@ parted --script "/dev/$DISK" \
 info "Formatting EFI partition..."
 mkfs.fat -F 32 "$PART1"
 
+trap cleanup EXIT
 info "Setting up LUKS encryption on $PART2..."
 echo "You will be prompted to set your disk encryption passphrase."
 retry cryptsetup luksFormat "$PART2"
@@ -381,6 +396,7 @@ chmod +x /mnt/root/chroot-setup.sh
 info "Running configuration inside chroot..."
 arch-chroot /mnt /root/chroot-setup.sh
 rm /mnt/root/chroot-setup.sh
+trap - EXIT
 
 section "Step 6 · Finalizing"
 success "Installation complete!"
