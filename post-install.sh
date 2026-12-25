@@ -48,12 +48,16 @@ fi
 
 section "7.2 · TRIM Support"
 if skip_confirm "Check and enable TRIM?"; then
-    DISC_GRAN=$(lsblk --discard -o DISC-GRAN | grep -v DISC-GRAN | grep -v '0B' | head -1 || true)
-    if [[ -n "$DISC_GRAN" ]]; then
+    # Check the root device itself: LUKS hides TRIM support unless allowed
+    ROOT_DEV=$(findmnt -nvo SOURCE /)
+    DISC_GRAN=$(lsblk -dnbo DISC-GRAN "$ROOT_DEV" | tr -d ' ')
+    if [[ "${DISC_GRAN:-0}" != "0" ]]; then
         sudo systemctl enable --now fstrim.timer
         success "TRIM enabled via fstrim.timer."
     else
-        warn "No TRIM-capable disks detected. Skipping."
+        warn "TRIM is not available on $ROOT_DEV. Skipping."
+        warn "If the disk is an SSD, add ':allow-discards' after 'cryptdevice=UUID=<uuid>:root'"
+        warn "in limine.conf (and /etc/kernel/cmdline if present), then reboot and retry."
     fi
 fi
 

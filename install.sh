@@ -314,7 +314,7 @@ efibootmgr --create --disk "/dev/\${DISK}" --part 1 \
 success "Limine EFI entry created."
 
 # Kernel cmdline, also read by limine-mkinitcpio-hook when it generates entries
-CMDLINE="cryptdevice=UUID=\${LUKS_UUID}:root root=/dev/mapper/root rw rootflags=subvol=@ rootfstype=btrfs"
+CMDLINE="cryptdevice=UUID=\${LUKS_UUID}:root:allow-discards root=/dev/mapper/root rw rootflags=subvol=@ rootfstype=btrfs"
 mkdir -p /etc/kernel
 echo "\${CMDLINE}" > /etc/kernel/cmdline
 
