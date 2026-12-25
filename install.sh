@@ -330,7 +330,7 @@ success "Limine pacman hook created."
 if [[ "\${CREATE_SWAP}" == "true" ]]; then
     btrfs subvolume create /swap
     btrfs filesystem mkswapfile --size "\${SWAP_SIZE}" --uuid clear /swap/swapfile
-    swapon -p 0 /swap/swapfile
+    # Not activated here: active swap would block unmounting /mnt. fstab does it.
     echo "/swap/swapfile none swap defaults,pri=0 0 0" >> /etc/fstab
 
     # Compute physical offset required for BTRFS swapfile resume.
