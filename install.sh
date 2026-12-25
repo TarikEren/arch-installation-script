@@ -141,13 +141,11 @@ pacman -Syy --noconfirm archlinux-keyring
 success "Internet OK, keyring updated."
 
 section "Step 2 · Disk Partitioning & Encryption"
-PART1="/dev/${DISK}p1" # EFI  (nvme-style)
-PART2="/dev/${DISK}p2" # LUKS
-# Handle non-nvme disks (sda1/sda2)
-if [[ ! "$DISK" =~ nvme ]]; then
-    PART1="/dev/${DISK}1"
-    PART2="/dev/${DISK}2"
-fi
+# Disks whose name ends in a digit (nvme0n1, mmcblk0) use a "p" separator
+PART_PREFIX="/dev/${DISK}"
+[[ "$DISK" =~ [0-9]$ ]] && PART_PREFIX+="p"
+PART1="${PART_PREFIX}1" # EFI
+PART2="${PART_PREFIX}2" # LUKS
 
 info "Wiping $DISK..."
 sgdisk --zap-all "/dev/$DISK"
