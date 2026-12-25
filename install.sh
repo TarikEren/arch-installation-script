@@ -23,6 +23,13 @@ confirm() {
     [[ "${ans,,}" == "y" ]]
 }
 
+# Repeat an interactive command (e.g. after a password typo) until it succeeds
+retry() {
+    until "$@"; do
+        confirm "That did not work. Try again?" || error "Aborted."
+    done
+}
+
 section "Arch Linux Interactive Installer"
 echo "This script will guide you through a full Arch Linux installation."
 echo "BTRFS on LUKS, Limine bootloader, no desktop environment."
@@ -162,9 +169,9 @@ mkfs.fat -F 32 "$PART1"
 
 info "Setting up LUKS encryption on $PART2..."
 echo "You will be prompted to set your disk encryption passphrase."
-cryptsetup luksFormat "$PART2"
+retry cryptsetup luksFormat "$PART2"
 echo "Now enter your passphrase to open the container."
-cryptsetup open "$PART2" root
+retry cryptsetup open "$PART2" root
 
 info "Formatting BTRFS on /dev/mapper/root..."
 mkfs.btrfs /dev/mapper/root
@@ -234,6 +241,13 @@ info()    { echo -e "\${CYAN}[INFO]\${RESET}  \$*"; }
 success() { echo -e "\${GREEN}[OK]\${RESET}    \$*"; }
 warn()    { echo -e "\${YELLOW}[WARN]\${RESET}  \$*"; }
 
+retry() {
+    until "\$@"; do
+        read -rp "That did not work. Try again? [y/N]: " ans
+        [[ "\${ans,,}" == "y" ]] || exit 1
+    done
+}
+
 # Timezone & clock
 ln -sf "/usr/share/zoneinfo/\${TIMEZONE}" /etc/localtime
 hwclock --systohc
@@ -253,13 +267,13 @@ success "Hostname set to \$HOSTNAME"
 # Root password
 echo ""
 echo "Set the ROOT password:"
-passwd
+retry passwd
 
 # Create user
 useradd -mg wheel "\${USERNAME}"
 echo ""
 echo "Set password for \${USERNAME}:"
-passwd "\${USERNAME}"
+retry passwd "\${USERNAME}"
 
 # sudoers
 sed -i 's/^# %wheel ALL=(ALL:ALL) ALL/%wheel ALL=(ALL:ALL) ALL/' /etc/sudoers
