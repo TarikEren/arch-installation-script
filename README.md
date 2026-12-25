@@ -32,8 +32,8 @@ and follow the prompts.
 ### Post Installation Script (WIP)
 Run:
 ```bash
-chmod +x post_install.sh
-./post_install.sh
+chmod +x post-install.sh
+./post-install.sh
 ```
 and follow the prompts.
 

@@ -23,12 +23,33 @@ confirm() {
     [[ "${ans,,}" == "y" ]]
 }
 
+# Repeat an interactive command (e.g. after a password typo) until it succeeds
+retry() {
+    until "$@"; do
+        confirm "That did not work. Try again?" || error "Aborted."
+    done
+}
+
+# Release the target disk if the installation fails, so it can be re-run
+cleanup() {
+    if mountpoint -q /mnt; then
+        umount -R /mnt || warn "Could not unmount /mnt."
+    fi
+    if [[ -e /dev/mapper/root ]]; then
+        cryptsetup close root || warn "Could not close /dev/mapper/root."
+    fi
+}
+
 section "Arch Linux Interactive Installer"
 echo "This script will guide you through a full Arch Linux installation."
 echo "BTRFS on LUKS, Limine bootloader, no desktop environment."
 echo ""
 warn "ALL DATA on the selected disk will be DESTROYED."
 echo ""
+
+if mountpoint -q /mnt || [[ -e /dev/mapper/root ]]; then
+    error "/mnt or /dev/mapper/root is in use. Run: umount -R /mnt; cryptsetup close root"
+fi
 
 # Disk
 echo "Available disks:"
@@ -71,14 +92,12 @@ esac
 echo ""
 echo "GPU driver:"
 echo "  1) nvidia-open (NVIDIA, open kernel module)"
-echo "  2) nvidia       (NVIDIA, proprietary)"
-echo "  3) xf86-video-amdgpu"
-echo "  4) None / other (add manually later)"
-read -rp "$(echo -e "${CYAN}Choice [1/2/3/4]: ${RESET}")" GPU_CHOICE
+echo "  2) xf86-video-amdgpu"
+echo "  3) None / other (add manually later)"
+read -rp "$(echo -e "${CYAN}Choice [1/2/3]: ${RESET}")" GPU_CHOICE
 case "$GPU_CHOICE" in
 1) GPU_PKG="nvidia-open" ;;
-2) GPU_PKG="nvidia" ;;
-3) GPU_PKG="xf86-video-amdgpu" ;;
+2) GPU_PKG="xf86-video-amdgpu" ;;
 *) GPU_PKG="" ;;
 esac
 
@@ -143,13 +162,11 @@ pacman -Syy --noconfirm archlinux-keyring
 success "Internet OK, keyring updated."
 
 section "Step 2 · Disk Partitioning & Encryption"
-PART1="/dev/${DISK}p1" # EFI  (nvme-style)
-PART2="/dev/${DISK}p2" # LUKS
-# Handle non-nvme disks (sda1/sda2)
-if [[ ! "$DISK" =~ nvme ]]; then
-    PART1="/dev/${DISK}1"
-    PART2="/dev/${DISK}2"
-fi
+# Disks whose name ends in a digit (nvme0n1, mmcblk0) use a "p" separator
+PART_PREFIX="/dev/${DISK}"
+[[ "$DISK" =~ [0-9]$ ]] && PART_PREFIX+="p"
+PART1="${PART_PREFIX}1" # EFI
+PART2="${PART_PREFIX}2" # LUKS
 
 info "Wiping $DISK..."
 sgdisk --zap-all "/dev/$DISK"
@@ -164,11 +181,12 @@ parted --script "/dev/$DISK" \
 info "Formatting EFI partition..."
 mkfs.fat -F 32 "$PART1"
 
+trap cleanup EXIT
 info "Setting up LUKS encryption on $PART2..."
 echo "You will be prompted to set your disk encryption passphrase."
-cryptsetup luksFormat "$PART2"
+retry cryptsetup luksFormat "$PART2"
 echo "Now enter your passphrase to open the container."
-cryptsetup open "$PART2" root
+retry cryptsetup open "$PART2" root
 
 info "Formatting BTRFS on /dev/mapper/root..."
 mkfs.btrfs /dev/mapper/root
@@ -238,6 +256,13 @@ info()    { echo -e "\${CYAN}[INFO]\${RESET}  \$*"; }
 success() { echo -e "\${GREEN}[OK]\${RESET}    \$*"; }
 warn()    { echo -e "\${YELLOW}[WARN]\${RESET}  \$*"; }
 
+retry() {
+    until "\$@"; do
+        read -rp "That did not work. Try again? [y/N]: " ans
+        [[ "\${ans,,}" == "y" ]] || exit 1
+    done
+}
+
 # Timezone & clock
 ln -sf "/usr/share/zoneinfo/\${TIMEZONE}" /etc/localtime
 hwclock --systohc
@@ -257,13 +282,13 @@ success "Hostname set to \$HOSTNAME"
 # Root password
 echo ""
 echo "Set the ROOT password:"
-passwd
+retry passwd
 
 # Create user
 useradd -mg wheel "\${USERNAME}"
 echo ""
 echo "Set password for \${USERNAME}:"
-passwd "\${USERNAME}"
+retry passwd "\${USERNAME}"
 
 # sudoers
 sed -i 's/^# %wheel ALL=(ALL:ALL) ALL/%wheel ALL=(ALL:ALL) ALL/' /etc/sudoers
@@ -288,22 +313,29 @@ efibootmgr --create --disk "/dev/\${DISK}" --part 1 \
     --loader "\${LIMINE_EFI_PATH}" --unicode
 success "Limine EFI entry created."
 
-# Limine config
-LIMINE_CONF="/boot/\${LIMINE_DIR}/limine.conf"
+# Kernel cmdline, also read by limine-mkinitcpio-hook when it generates entries
+CMDLINE="cryptdevice=UUID=\${LUKS_UUID}:root:allow-discards root=/dev/mapper/root rw rootflags=subvol=@ rootfstype=btrfs"
+mkdir -p /etc/kernel
+echo "\${CMDLINE}" > /etc/kernel/cmdline
+
+# Limine config. Keep it at the ESP root: the limine-* tools only manage that
+# file, and a limine.conf next to the EFI binary would take precedence over it.
+# The machine-id and the //linux sub-entry let the tools update it in place.
+systemd-machine-id-setup
+MACHINE_ID=\$(cat /etc/machine-id)
+LIMINE_CONF="/boot/limine.conf"
 cat > "\${LIMINE_CONF}" << LIMCONF
 timeout: 3
+default_entry: 2
 
-/Arch Linux
-    protocol: linux
-    path: boot():/vmlinuz-linux
-    cmdline: cryptdevice=UUID=\${LUKS_UUID}:root root=/dev/mapper/root rw rootflags=subvol=@ rootfstype=btrfs
-    module_path: boot():/initramfs-linux.img
+/+Arch Linux
+    comment: machine-id=\${MACHINE_ID}
 
-/Arch Linux (fallback)
-    protocol: linux
-    path: boot():/vmlinuz-linux
-    cmdline: cryptdevice=UUID=\${LUKS_UUID}:root root=/dev/mapper/root rw rootflags=subvol=@ rootfstype=btrfs
-    module_path: boot():/initramfs-linux-fallback.img
+    //linux
+        protocol: linux
+        path: boot():/vmlinuz-linux
+        cmdline: \${CMDLINE}
+        module_path: boot():/initramfs-linux.img
 LIMCONF
 success "limine.conf written to \${LIMINE_CONF}"
 
@@ -327,20 +359,20 @@ success "Limine pacman hook created."
 if [[ "\${CREATE_SWAP}" == "true" ]]; then
     btrfs subvolume create /swap
     btrfs filesystem mkswapfile --size "\${SWAP_SIZE}" --uuid clear /swap/swapfile
-    swapon -p 0 /swap/swapfile
+    # Not activated here: active swap would block unmounting /mnt. fstab does it.
     echo "/swap/swapfile none swap defaults,pri=0 0 0" >> /etc/fstab
 
     # Compute physical offset required for BTRFS swapfile resume.
     # btrfs inspect-internal map-swapfile returns the physical block offset
     # that the kernel needs in resume_offset= (not the file offset from filefrag).
-    RESUME_OFFSET=\$(btrfs inspect-internal map-swapfile -r /swap/swapfile 2>/dev/null | head -1)
+    RESUME_OFFSET=\$(btrfs inspect-internal map-swapfile -r /swap/swapfile 2>/dev/null | head -1 || true)
     if [[ -z "\${RESUME_OFFSET}" ]]; then
         warn "Could not compute swap offset — hibernation cmdline NOT updated."
         warn "After boot, run: btrfs inspect-internal map-swapfile -r /swap/swapfile"
         warn "Then add resume=/dev/mapper/root resume_offset=<value> to limine.conf manually."
     else
-        # Patch every cmdline in limine.conf to add resume parameters
-        sed -i "s|^\(\s*cmdline:.*rootfstype=btrfs\)|\1 resume=/dev/mapper/root resume_offset=\${RESUME_OFFSET}|" "\${LIMINE_CONF}"
+        # Add resume parameters to both copies of the kernel cmdline
+        sed -i "s|rootfstype=btrfs|& resume=/dev/mapper/root resume_offset=\${RESUME_OFFSET}|" "\${LIMINE_CONF}" /etc/kernel/cmdline
         success "Hibernation: resume=/dev/mapper/root resume_offset=\${RESUME_OFFSET} added to limine.conf"
     fi
 
@@ -350,7 +382,7 @@ fi
 
 # Enable Services
 SERVICES=(NetworkManager systemd-resolved bluetooth cups avahi-daemon
-          firewalld acpid reflector.timer iwd dhcpcd)
+          firewalld acpid reflector.timer)
 for svc in "\${SERVICES[@]}"; do
     systemctl enable "\${svc}" 2>/dev/null && echo "  enabled \${svc}" || true
 done
@@ -364,6 +396,7 @@ chmod +x /mnt/root/chroot-setup.sh
 info "Running configuration inside chroot..."
 arch-chroot /mnt /root/chroot-setup.sh
 rm /mnt/root/chroot-setup.sh
+trap - EXIT
 
 section "Step 6 · Finalizing"
 success "Installation complete!"
