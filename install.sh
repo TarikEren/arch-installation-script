@@ -380,13 +380,22 @@ if [[ "\${CREATE_SWAP}" == "true" ]]; then
     success "Swapfile created at /swap/swapfile (\${SWAP_SIZE})"
 fi
 
+# Use iwd for Wi-Fi. NetworkManager starts it, so iwd.service is not enabled below.
+mkdir -p /etc/NetworkManager/conf.d
+printf '[device]\nwifi.backend=iwd\n' > /etc/NetworkManager/conf.d/wifi_backend.conf
+success "NetworkManager set to use iwd."
+
 # Enable Services
 SERVICES=(NetworkManager systemd-resolved bluetooth cups avahi-daemon
           firewalld acpid reflector.timer)
 for svc in "\${SERVICES[@]}"; do
-    systemctl enable "\${svc}" 2>/dev/null && echo "  enabled \${svc}" || true
+    if systemctl enable "\${svc}"; then
+        echo "  enabled \${svc}"
+    else
+        warn "Could not enable \${svc}."
+    fi
 done
-success "Services enabled."
+success "Service setup finished."
 
 echo ""
 echo -e "\${GREEN}Chroot configuration complete.\${RESET}"
