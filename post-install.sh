@@ -213,25 +213,42 @@ if skip_confirm "Install fwupd and check for firmware updates?"; then
     success "fwupd configured."
 fi
 
-section "7.7 · Hyprland Desktop"
-if skip_confirm "Install Hyprland and desktop packages?"; then
-    sudo pacman -S --noconfirm \
-        hyprland hyprlang hyprpaper \
-        hyprlock hypridle hyprpolkitagent \
-        hyprshot kitty waybar swaync \
-        thunar thunar-volman gvfs ttf-jetbrains-mono-nerd \
-        zip unzip unrar tumbler xdg-user-dirs xdg-desktop-portal-hyprland \
-        ripgrep pavucontrol npm python nodejs tree-sitter-cli \
-        libreoffice-fresh firefox btop gdu
+section "7.7 · Hyprland Desktop and Dotfiles"
+DOTFILES_REPO="https://github.com/TarikEren/arch-config-files.git"
+DOTFILES_DIR="$HOME/.dotfiles"
+
+# Print the packages in a list file, without comments and blank lines
+read_list() { grep -vE '^[[:space:]]*(#|$)' "$1"; }
+
+if skip_confirm "Install Hyprland, desktop packages and dotfiles?"; then
+    if [[ -d "$DOTFILES_DIR" ]]; then
+        success "$DOTFILES_DIR already exists, using it as it is."
+    else
+        git clone "$DOTFILES_REPO" "$DOTFILES_DIR"
+    fi
+    for list in pacman.txt aur.txt; do
+        [[ -f "$DOTFILES_DIR/packages/$list" ]] ||
+            error "$DOTFILES_DIR/packages/$list not found. Update the dotfiles and retry."
+    done
+
+    mapfile -t PACMAN_PKGS < <(read_list "$DOTFILES_DIR/packages/pacman.txt")
+    mapfile -t AUR_PKGS < <(read_list "$DOTFILES_DIR/packages/aur.txt")
+
+    sudo pacman -Syu --needed --noconfirm "${PACMAN_PKGS[@]}"
+    success "Desktop packages installed."
 
     if command -v yay &>/dev/null; then
-        yay -S --noconfirm walker elephant elephant-desktopapplications
-        success "Walker and Elephant installed from AUR."
+        yay -S --needed --noconfirm "${AUR_PKGS[@]}"
+        success "AUR packages installed."
     else
-        warn "Yay not found — skipping Walker and Elephant (AUR packages)."
+        warn "Yay not found — skipping AUR packages: ${AUR_PKGS[*]}"
     fi
 
-    success "Hyprland packages installed."
+    if bash "$DOTFILES_DIR/install.sh"; then
+        success "Dotfiles installed."
+    else
+        warn "Dotfiles setup failed. Retry with: $DOTFILES_DIR/install.sh"
+    fi
     info "New to Hyprland? Start here: https://wiki.hypr.land/Getting-Started/Master-Tutorial/"
 fi
 
